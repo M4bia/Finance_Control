@@ -1,0 +1,33 @@
+# Dependências
+node_modules/
+api/node_modules/
+web/node_modules/
+
+# Build
+web/dist/
+api/dist/
+
+# Variáveis de ambiente (contém credenciais)
+.env
+api/.env
+web/.env
+
+# Dados de volumes Docker (banco, n8n, WhatsApp)
+postgres_data/
+n8n_data/
+evolution_instances/
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+
+# Editor
+.vscode/
+.idea/
+.DS_Store
+*.suo
+*.sw?
+
+# OS
+Thumbs.db

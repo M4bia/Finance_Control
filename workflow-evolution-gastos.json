@@ -1,0 +1,796 @@
+{
+  "name": "Evolution WhatsApp - Controle de Gastos",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evolution-gastos",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "4ce68d0b-b612-4023-8cee-d410df662d94",
+      "name": "Webhook Evolution",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1376,
+        304
+      ],
+      "webhookId": "93990e96-22dc-42b6-bde0-e1d27776ed19"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body && $json.body.event ? $json.body.event : $json.event }}",
+              "operation": "regex",
+              "value2": "(messages\\.upsert|MESSAGES_UPSERT)"
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          }
+        },
+        "options": {}
+      },
+      "id": "f000c4c3-3e50-4d63-a382-ac504264c565",
+      "name": "Somente messages.upsert",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -1152,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true, \"ignorado\": true}",
+        "options": {}
+      },
+      "id": "0679c76a-2bab-4665-9bcc-ed7a4f00919d",
+      "name": "Responder Ignorado",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -896,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = (s) => String(s).replace(/'/g, \"''\");\n\nconst w = $input.first().json;\nconst payload = w.body != null ? w.body : w;\nconst msgObj = payload.data || {};\nconst rawText = (\n  msgObj.message?.conversation ||\n  msgObj.message?.extendedTextMessage?.text ||\n  msgObj.body ||\n  ''\n).toString().trim();\n\n// Extrai apenas digitos do remetente (remove @s.whatsapp.net e qualquer outro caractere)\nconst phone = (\n  msgObj.key?.remoteJid ||\n  msgObj.from ||\n  'desconhecido'\n).toString().replace('@s.whatsapp.net', '').replace(/\\D/g, '');\n\n// Ignora mensagens enviadas pelo proprio bot (fromMe)\nif (msgObj.key?.fromMe === true) {\n  return [];\n}\n\n// Formato alternativo para numeros brasileiros (problema do 9 digito)\n// Numeros moveis pos-2012 tem 9 na frente: 55 + DDD(2) + 9 + numero(8) = 13 digitos\n// Numeros antigos tem 8 digitos apos o DDD: 55 + DDD(2) + numero(8) = 12 digitos\n// O WhatsApp pode enviar qualquer um dos dois formatos dependendo do cadastro\nlet phoneAlt = phone;\nif (/^55\\d{11}$/.test(phone)) {\n  // 13 digitos: remove o 9 logo apos o DDD (posicao 4)\n  phoneAlt = phone.slice(0, 4) + phone.slice(5);\n} else if (/^55\\d{10}$/.test(phone)) {\n  // 12 digitos: adiciona 9 logo apos o DDD (posicao 4)\n  phoneAlt = phone.slice(0, 4) + '9' + phone.slice(4);\n}\n\nlet route = 'expense';\nif (/\\bexcluir\\b/i.test(rawText)) route = 'delete';\nelse if (/\\b(resumo|total\\s+do\\s+m[eê]s|quanto\\s+gastei|meus\\s+gastos)\\b/i.test(rawText)) route = 'summary';\n\nreturn [{\n  json: {\n    route,\n    phone,\n    phoneAlt,\n    rawText,\n    phone_esc: esc(phone),\n    phone_alt_esc: esc(phoneAlt),\n    _webhook: w\n  }\n}];"
+      },
+      "id": "931e7ae7-cd16-4d8e-84cb-70806021ffc6",
+      "name": "Detectar rota",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1024,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(\n    (SELECT id FROM usuario\n     WHERE phone = '{{ $json.phone_esc }}'\n        OR phone = '{{ $json.phone_alt_esc }}'\n     LIMIT 1),\n    ''\n  ) AS user_id,\n  COALESCE(\n    (SELECT phone FROM usuario\n     WHERE phone = '{{ $json.phone_esc }}'\n        OR phone = '{{ $json.phone_alt_esc }}'\n     LIMIT 1),\n    ''\n  ) AS user_phone",
+        "options": {}
+      },
+      "id": "9eed72fd-86b9-4c36-aa7e-9ea394f5f36f",
+      "name": "Verificar usuario",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -816,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GI9z4baOb6v1N8nu",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = (s) => String(s).replace(/'/g, \"''\");\nconst routeData = $('Detectar rota').first().json;\nconst dbResult = $input.first().json;\nconst userId = dbResult.user_id;\n\nconst canonicalPhone = (dbResult.user_phone && dbResult.user_phone !== '')\n  ? dbResult.user_phone\n  : routeData.phone;\n\nreturn [{\n  json: {\n    route: routeData.route,\n    phone: canonicalPhone,\n    webhookPhone: routeData.phone,\n    rawText: routeData.rawText,\n    phone_esc: esc(canonicalPhone),\n    phone_alt_esc: routeData.phone_alt_esc,\n    _webhook: routeData._webhook,\n    user_id: userId || '',\n    user_id_esc: esc(userId || ''),\n    rawText_esc: esc(routeData.rawText || ''),\n    rawText_lower_esc: esc((routeData.rawText || '').toLowerCase()),\n    user_found: Boolean(userId && userId !== '')\n  }\n}];"
+      },
+      "id": "5faec4fe-321e-4c46-824d-38a92bf0cc37",
+      "name": "Montar dados usuario",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -624,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.user_found }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "8f41bd7d-6173-4733-ab8d-912489fc8c03",
+      "name": "Usuario existe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -416,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.route }}",
+              "value2": "delete"
+            }
+          ]
+        }
+      },
+      "id": "6e08cf39-76f9-423b-a786-6cea8cab1559",
+      "name": "Rota excluir?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -208,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH exclusao AS (\n  UPDATE despesas\n  SET excluido_em = NOW(), atualizado_em = NOW()\n  WHERE id = (\n    SELECT id FROM despesas\n    WHERE usuario_id = '{{ $json.user_id_esc }}'\n    AND excluido_em IS NULL\n    ORDER BY criado_em DESC\n    LIMIT 1\n  )\n  RETURNING id, categoria_id, descricao, valor\n),\nlog_msg AS (\n  INSERT INTO mensagens_whatsapp (usuario_id, telefone, texto_mensagem, despesa_id, processado, status_processamento)\n  SELECT\n    '{{ $json.user_id_esc }}',\n    '{{ $json.phone_esc }}',\n    '{{ $json.rawText_esc }}',\n    exclusao.id,\n    true,\n    'sucesso'\n  FROM exclusao\n  RETURNING id\n)\nSELECT\n  exclusao.id,\n  exclusao.valor AS amount,\n  exclusao.descricao AS message,\n  COALESCE(c.nome, 'Outros') AS category\nFROM exclusao\nLEFT JOIN categorias c ON c.id = exclusao.categoria_id;",
+        "options": {}
+      },
+      "id": "30c71dce-2fd0-4dc9-b4d8-fb66dd6bbd7c",
+      "name": "Excluir ultimo gasto",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GI9z4baOb6v1N8nu",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all();\nif (!rows.length || rows[0].json.id === undefined) {\n  return [{ json: { texto: 'Nenhum gasto encontrado para excluir.' } }];\n}\nconst r = rows[0].json;\nconst amt = r.amount != null ? Number(r.amount) : 0;\nreturn [{\n  json: {\n    texto: 'Removido: R$ ' + amt.toFixed(2) + ' (' + (r.category || '') + ') — ' + (r.message || '').substring(0, 80)\n  }\n}];"
+      },
+      "id": "040bdd7c-2d5b-4726-b1a8-d3be52a62c21",
+      "name": "Mensagem exclusao",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $('Detectar rota').first().json.phone;\nconst text = $input.first().json.texto;\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "7afa676a-e2e8-431d-9018-7ae0a25af9be",
+      "name": "Enviar WA exclusao",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "9ac8e02e-3a99-4e45-95f3-ca190ab1158c",
+      "name": "Responder 200 exclusao",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        608,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.route }}",
+              "value2": "summary"
+            }
+          ]
+        }
+      },
+      "id": "c3614ed9-adcd-4cbc-9ac1-3d316b999dee",
+      "name": "Rota resumo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(\n  json_agg(json_build_object('category', categoria, 'total', total) ORDER BY categoria),\n  '[]'::json\n) AS categorias\nFROM (\n  SELECT COALESCE(c.nome, 'Outros') AS categoria, ROUND(SUM(d.valor)::numeric, 2) AS total\n  FROM despesas d\n  LEFT JOIN categorias c ON c.id = d.categoria_id\n  WHERE d.usuario_id = '{{ $json.user_id_esc }}'\n    AND d.excluido_em IS NULL\n    AND d.data_ocorrencia >= date_trunc('month', CURRENT_TIMESTAMP)\n    AND d.data_ocorrencia < date_trunc('month', CURRENT_TIMESTAMP) + interval '1 month'\n  GROUP BY c.nome\n) t;",
+        "options": {}
+      },
+      "id": "fbd0d316-f60e-4523-878d-be32ed3fa89b",
+      "name": "Resumo mes Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        208,
+        432
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GI9z4baOb6v1N8nu",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all();\nconst j = rows[0]?.json;\nconst categorias = Array.isArray(j?.categorias) ? j.categorias : [];\n\nif (categorias.length === 0) {\n  return [{ json: { texto: 'Nenhum gasto registrado neste mes.' } }];\n}\n\nlet total = 0;\nconst linhas = [];\nfor (const item of categorias) {\n  const v = Number(item.total ?? 0);\n  total += v;\n  linhas.push('- ' + item.category + ': R$ ' + v.toFixed(2));\n}\nconst nl = '\\n';\nconst texto = 'Seus gastos neste mes (total R$ ' + total.toFixed(2) + '):' + nl + linhas.join(nl);\nreturn [{ json: { texto } }];"
+      },
+      "id": "b8e80b66-6673-42ed-825e-ad8ae210d92c",
+      "name": "Formatar resumo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $('Detectar rota').first().json.phone;\nconst text = $input.first().json.texto;\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "bc30daf9-1e66-4db0-92a8-78e3c182aa73",
+      "name": "Enviar WA resumo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "9e627997-d639-495d-89c5-f6df15fa0583",
+      "name": "Responder 200 resumo",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        800,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = (s) => String(s).replace(/'/g, \"''\");\n\n// Normaliza acentos para comparacao de keywords (farmácia == farmacia)\nconst norm = (s) => s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();\n\nconst data = $input.first().json;\nconst phone = data.phone;\nconst rawText = data.rawText;\n\nif (!rawText) {\n  throw new Error('Mensagem sem texto.');\n}\n\nconst valueMatch = rawText.match(/(?:R\\$\\s*)?(\\d+[\\.,]?\\d*)\\s*(?:reais|real)?/i);\nif (!valueMatch) {\n  throw new Error('Valor nao identificado. Ex: gastei 50 reais no mercado');\n}\n\nconst amount = Number(valueMatch[1].replace('.', '').replace(',', '.'));\nif (Number.isNaN(amount) || amount <= 0) {\n  throw new Error('Valor invalido.');\n}\n\nconst txt = norm(rawText);\nconst categoryRules = [\n  { category: 'Mercado',    keywords: ['mercado', 'supermercado', 'feira', 'padaria', 'acougue', 'hortifruti'] },\n  { category: 'Saude',      keywords: ['farmacia', 'medico', 'hospital', 'consulta', 'exame', 'remedio', 'clinica', 'dentista'] },\n  { category: 'Transporte', keywords: ['uber', 'taxi', '99pop', 'gasolina', 'combustivel', 'onibus', 'metro', 'mototaxi'] },\n  { category: 'Lazer',      keywords: ['cinema', 'bar', 'show', 'festa', 'lazer', 'restaurante', 'ifood', 'futebol', 'jogo', 'balada'] },\n  { category: 'Educacao',   keywords: ['curso', 'faculdade', 'livro', 'escola', 'aula', 'colegio', 'universidade', 'mensalidade'] },\n  { category: 'Viagem',     keywords: ['viagem', 'hotel', 'aviao', 'aeroporto', 'hospedagem', 'passagem'] },\n  { category: 'Moradia',    keywords: ['aluguel', 'condominio', 'conta de luz', 'conta de agua', 'conta de gas', 'internet', 'iptu', 'manutencao'] }\n];\n\nlet category = 'Outros';\nfor (const rule of categoryRules) {\n  if (rule.keywords.some(k => txt.includes(norm(k)))) {\n    category = rule.category;\n    break;\n  }\n}\n\nconst occurred_at = new Date().toISOString();\n\nreturn [{\n  json: {\n    user_id: data.user_id,\n    user_id_esc: esc(data.user_id || ''),\n    phone,\n    message: rawText,\n    amount,\n    category,\n    currency: 'BRL',\n    occurred_at,\n    phone_esc: esc(phone),\n    message_esc: esc(rawText),\n    category_esc: esc(category),\n    currency_esc: esc('BRL'),\n    occurred_esc: esc(occurred_at),\n    rawText_lower_esc: esc(rawText.toLowerCase())\n  }\n}];"
+      },
+      "id": "84578ac7-5f89-4a23-b115-a233568a5bbe",
+      "name": "Extrair valor/categoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upsert_cat AS (\n  INSERT INTO categorias (usuario_id, nome, padrao)\n  VALUES ('{{ $json.user_id_esc }}', '{{ $json.category_esc }}', false)\n  ON CONFLICT (usuario_id, nome) DO UPDATE SET atualizado_em = NOW()\n  RETURNING id AS categoria_id\n),\nnova_despesa AS (\n  INSERT INTO despesas (usuario_id, categoria_id, descricao, mensagem_original, valor, moeda, data_ocorrencia, origem, status)\n  SELECT\n    '{{ $json.user_id_esc }}',\n    upsert_cat.categoria_id,\n    '{{ $json.message_esc }}',\n    '{{ $json.message_esc }}',\n    {{ $json.amount }},\n    'BRL',\n    '{{ $json.occurred_esc }}'::timestamptz,\n    'whatsapp',\n    'pago'\n  FROM upsert_cat\n  RETURNING id, usuario_id, descricao, valor, data_ocorrencia\n),\nnova_msg AS (\n  INSERT INTO mensagens_whatsapp (usuario_id, telefone, texto_mensagem, texto_normalizado, valor_detectado, descricao_detectada, categoria_detectada_id, despesa_id, processado, status_processamento)\n  SELECT\n    '{{ $json.user_id_esc }}',\n    '{{ $json.phone_esc }}',\n    '{{ $json.message_esc }}',\n    '{{ $json.rawText_lower_esc }}',\n    {{ $json.amount }},\n    '{{ $json.message_esc }}',\n    (SELECT categoria_id FROM upsert_cat),\n    nova_despesa.id,\n    true,\n    'sucesso'\n  FROM nova_despesa\n  RETURNING id\n)\nSELECT\n  nova_despesa.id,\n  nova_despesa.valor AS amount,\n  nova_despesa.descricao AS message,\n  nova_despesa.data_ocorrencia AS occurred_at,\n  '{{ $json.category_esc }}' AS category\nFROM nova_despesa;",
+        "options": {}
+      },
+      "id": "0d64a3b7-4870-4d42-8a66-0268bf72dd17",
+      "name": "Salvar no Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        208
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GI9z4baOb6v1N8nu",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $('Detectar rota').first().json.phone;\nconst row = $input.first().json;\nconst amount = Number(row.amount || 0);\nconst category = row.category || 'Outros';\nconst text = 'Gasto registrado!\\n\\nValor: R$ ' + amount.toFixed(2) + '\\nCategoria: ' + category + '\\n\\nEnvie \"resumo\" para ver o total do mes ou \"excluir\" para desfazer.';\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "ec60f827-c9b0-42eb-9c77-3460761afc10",
+      "name": "Enviar WA gasto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "b57748dd-5121-4e83-affb-adb598de7783",
+      "name": "Responder 200 gasto",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        800,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const dados = $input.first().json;\nconst msg = (dados.rawText || '')\n  .toLowerCase()\n  .trim()\n  .normalize('NFD')\n  .replace(/[\\u0300-\\u036f]/g, '');\n\nlet intent = 'outro';\nif (/^s(im)?$/.test(msg) || msg === 's') {\n  intent = 'sim';\n} else if (/^n(ao)?$/.test(msg) || msg === 'n') {\n  intent = 'nao';\n}\n\nreturn [{ json: { intent, phone: dados.phone, rawText: dados.rawText } }];"
+      },
+      "id": "b57bc481-6065-440e-ad71-9e2028c68b1f",
+      "name": "Detectar intencao",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.intent }}",
+              "value2": "sim"
+            }
+          ]
+        }
+      },
+      "id": "233a4130-59a7-4c78-97ff-2560827cf982",
+      "name": "Mensagem e SIM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $input.first().json.phone;\nconst text = 'Que bom! Para acessar sua conta acesse:\\nhttp://localhost:5173\\n\\nFaca login com seu numero de telefone. Apos o login, voce pode enviar seus gastos diretamente por aqui!';\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "ee1e1495-e4cd-4567-bee5-6de53df2a4a3",
+      "name": "Enviar WA login",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "ce8efe96-9c31-478c-b103-9abe4022079e",
+      "name": "Responder 200 sim",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        400,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.intent }}",
+              "value2": "nao"
+            }
+          ]
+        }
+      },
+      "id": "32eec991-7c1a-4774-89a2-a443527c0ace",
+      "name": "Mensagem e NAO?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        208,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $input.first().json.phone;\nconst text = 'Para criar sua conta acesse:\\nhttp://localhost:5173\\n\\nCadastre-se usando o mesmo numero de WhatsApp que voce esta usando agora. Apos o cadastro, volte aqui e comece a registrar seus gastos!';\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "9b0a2236-96bb-4998-aa71-c0d5ba465d84",
+      "name": "Enviar WA cadastro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "c22d7a06-67da-4c97-a0b8-202ea8011983",
+      "name": "Responder 200 nao",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        608,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const phone = $input.first().json.phone;\nconst text = 'Ola! Sou o assistente de controle de gastos.\\n\\nVoce ja tem cadastro no sistema?\\n\\nResponda SIM se ja tem conta ou NAO para criar uma nova.';\ntry {\n  await fetch('http://evolution:8080/message/sendText/Gestor%20de%20gastos', {\n    method: 'POST',\n    headers: { 'apikey': '123456', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ number: phone + '@s.whatsapp.net', text })\n  });\n} catch(_) {}\nreturn [{ json: { ok: true } }];"
+      },
+      "id": "82f7c6e7-f5c9-415c-825b-31f5093b4a31",
+      "name": "Enviar WA pergunta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {}
+      },
+      "id": "a68ca9a0-4393-499e-ac99-a5f8b1ae6fec",
+      "name": "Responder 200 outro",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        608,
+        832
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Evolution": {
+      "main": [
+        [
+          {
+            "node": "Somente messages.upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Somente messages.upsert": {
+      "main": [
+        [
+          {
+            "node": "Detectar rota",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder Ignorado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detectar rota": {
+      "main": [
+        [
+          {
+            "node": "Verificar usuario",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verificar usuario": {
+      "main": [
+        [
+          {
+            "node": "Montar dados usuario",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar dados usuario": {
+      "main": [
+        [
+          {
+            "node": "Usuario existe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usuario existe?": {
+      "main": [
+        [
+          {
+            "node": "Rota excluir?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Detectar intencao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rota excluir?": {
+      "main": [
+        [
+          {
+            "node": "Excluir ultimo gasto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rota resumo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Excluir ultimo gasto": {
+      "main": [
+        [
+          {
+            "node": "Mensagem exclusao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mensagem exclusao": {
+      "main": [
+        [
+          {
+            "node": "Enviar WA exclusao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA exclusao": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 exclusao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rota resumo?": {
+      "main": [
+        [
+          {
+            "node": "Resumo mes Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extrair valor/categoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumo mes Postgres": {
+      "main": [
+        [
+          {
+            "node": "Formatar resumo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatar resumo": {
+      "main": [
+        [
+          {
+            "node": "Enviar WA resumo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA resumo": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 resumo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair valor/categoria": {
+      "main": [
+        [
+          {
+            "node": "Salvar no Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salvar no Postgres": {
+      "main": [
+        [
+          {
+            "node": "Enviar WA gasto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA gasto": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 gasto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detectar intencao": {
+      "main": [
+        [
+          {
+            "node": "Mensagem e SIM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mensagem e SIM?": {
+      "main": [
+        [
+          {
+            "node": "Enviar WA login",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mensagem e NAO?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA login": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 sim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mensagem e NAO?": {
+      "main": [
+        [
+          {
+            "node": "Enviar WA cadastro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enviar WA pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA cadastro": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 nao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar WA pergunta": {
+      "main": [
+        [
+          {
+            "node": "Responder 200 outro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "3"
+}
